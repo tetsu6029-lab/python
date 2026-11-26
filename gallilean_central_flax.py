@@ -2,7 +2,7 @@ import numpy as np
 import matplotlib.pyplot as plt
 import math
 import scipy.integrate as integrate
-from scipy.optimize import newton
+from scipy.optimize import newton, brentq
 
 plt.rcParams['font.family'] = 'IPAexGothic'
 
@@ -1371,91 +1371,6 @@ plt.tight_layout()
 plt.savefig("tau_evolution_ganymede_comparison.png")
 
 
-# ==========================================
-# 追加: 軌道半径に対するペブル半径の空間分布（4時刻の比較）
-# ==========================================
-snapshot_times_Rd = [1.0e6, 3.0e6, 1.0e7, 3.0e7]  # 比較する4つの時刻 [yr]
-colors_Rd = ['tab:purple', 'tab:green', 'tab:cyan', 'tab:orange']
-
-# 外側 (50 R_J) から内側 (1 R_J) へ向かう軌道半径の配列（降順）
-r_array_RJ_desc = np.logspace(np.log10(50.0), np.log10(1.0), 60)
-r_array_desc = r_array_RJ_desc * R_J
-
-plt.figure(figsize=(9, 6))
-
-for t_snap, col in zip(snapshot_times_Rd, colors_Rd):
-    M_cp_MJ_s = calculate_M_cp(t_snap, t_gap)
-    M_cp_kg_s = M_cp_MJ_s * M_J
-    M_dot_g_kg_s_s = calculate_mdot_g(t_snap, t_gap) * M_J / (365.25 * 24 * 3600)
-    M_dot_p_s = x * M_dot_g_kg_s_s
-    L_cp_s = calculate_L_cp(t_snap, t_gap)
-
-    # 外縁 (50 R_J) でのペブル初期状態
-    curr_r = 50.0 * R_J
-    curr_Rd = 1e-2  # 初期半径 [cm]
-
-    valid_r_RJ = []
-    Rd_eff_list = []
-
-    for r_val in r_array_desc:
-        # 1つ外側のグリッド点から r_val までバトンパス方式で成長を積分
-        st_p_val, next_Rd = calculate_st_p_integrated_relay(
-            M_cp_kg_s, M_dot_g_kg_s_s, alpha, r_gg, L_cp_s, M_dot_p_s,
-            target_r=r_val,
-            start_r=curr_r,
-            start_R_d=curr_Rd,
-            rho_int=rho_int
-        )
-
-        # 次の内側グリッド用にバトンを更新
-        curr_r = r_val
-        curr_Rd = next_Rd
-
-        # 破壊限界 (st_p_frag) を考慮した実効的なペブル半径を st_p から逆算
-        _, q_val = calculate_p_q(M_cp_kg_s, M_dot_g_kg_s_s, r_val, alpha, r_gg, L_cp_s)
-        T_d_val, Sigma_g_val = calculate_disk_structure(
-            M_cp_kg_s, M_dot_g_kg_s_s, r_val, alpha, r_gg, L_cp_s, q_guess=q_val
-        )
-        if np.isnan(T_d_val):
-            continue
-
-        Omega_K_val = np.sqrt(G * M_cp_kg_s / r_val**3)
-        c_s_val = np.sqrt((k_B * T_d_val) / m_g)
-        H_g_val = c_s_val / Omega_K_val
-        eta_val, _ = calculate_eta(M_cp_kg_s, M_dot_g_kg_s_s, r_val, alpha, r_gg, L_cp_s)
-        eta_safe_val = max(abs(eta_val), 1e-15)
-
-        # St^2 = (8*sqrt(2*pi)/3) * (rho_int * H_g * R_d) / (Sigma_g * eta * r) より R_d を逆算
-        Rd_eff = (st_p_val**2) * (3.0 * Sigma_g_val * eta_safe_val * r_val) / (
-            8.0 * np.sqrt(2.0 * np.pi) * rho_int * H_g_val
-        )
-
-        valid_r_RJ.append(r_val / R_J)
-        Rd_eff_list.append(Rd_eff)
-
-    plt.plot(
-        valid_r_RJ, Rd_eff_list,
-        label=f't = {t_snap/1e6:.0f} Myr',
-        color=col, linewidth=2
-    )
-plt.xscale('log')
-plt.yscale('log')
-# 参考：現在のガリレオ衛星の軌道位置を縦線で表示
-for name, r_fix in fixed_orbits.items():
-    plt.axvline(x=r_fix / R_J, color='gray', linestyle=':', alpha=0.6)
-    plt.text(r_fix / R_J, plt.ylim()[0], name, rotation=90,
-             verticalalignment='bottom', horizontalalignment='right', fontsize=9, color='gray')
-
-
-plt.xlabel('Orbital Radius ($R_J$)', fontsize=14)
-plt.ylabel('Pebble Radius $R_d$ (cm)', fontsize=14)
-plt.title('軌道半径に対するペブル半径の進化', fontsize=16)
-plt.xticks([1, 2, 5, 10, 20, 50], ['1', '2', '5', '10', '20', '50'], fontsize=12)
-plt.legend(fontsize=12)
-plt.grid(True, which="both", linestyle=":", alpha=0.7)
-plt.tight_layout()
-plt.savefig("pebble_radius_vs_r_central_flux.png")
-plt.close()
 
 # ==========================================
 # 追加: 固定軌道における加熱成分の比較（衛星ごとに個別保存）
@@ -1483,3 +1398,304 @@ for name in fixed_orbits.keys():
     plt.tight_layout()
     plt.savefig(f"heating_components_{name.lower()}.png")
     plt.close()
+
+    # ==========================================
+# 追加: スノーライン位置の時間進化 (横軸: 時間, 縦軸: 軌道半径)
+# ==========================================
+def calculate_snow_line_radius(M_cp_kg, M_dot_g_kg_s, alpha, r_gg, L_cp, r_min=1.0*R_J, r_max=100.0*R_J):
+    """ T_d(r) - T_snow(r) = 0 となる軌道半径 r_snow [cm] を求める """
+    def temp_diff(r):
+        T_d, Sigma_g = calculate_disk_structure(M_cp_kg, M_dot_g_kg_s, r, alpha, r_gg, L_cp, q_guess=0.5)
+        if np.isnan(T_d):
+            return np.nan
+        Omega_K = np.sqrt(G * M_cp_kg / r**3)
+        c_s = np.sqrt((k_B * T_d) / m_g)
+        H_g = c_s / Omega_K
+        rho_g = Sigma_g / (np.sqrt(2.0 * np.pi) * H_g)
+        P_gas = rho_g * c_s**2
+        P_H2O = max(1.7e-4 * P_gas, 1e-20)
+        T_snow = 6070.0 / (30.86 - np.log(P_H2O))
+        return T_d - T_snow
+
+    f_min = temp_diff(r_min)
+    f_max = temp_diff(r_max)
+
+    # 範囲内にスノーラインが存在しない場合（全域が冷たい、または全域が熱い）
+    if np.isnan(f_min) or np.isnan(f_max) or f_min * f_max > 0:
+        return np.nan
+
+    return brentq(temp_diff, r_min, r_max, rtol=1e-4)
+
+# 100万年 〜 3000万年を対数間隔で200点サンプリング
+t_array_snow = np.logspace(np.log10(1.0e6), np.log10(t_max_year), 200)
+r_snow_list = []
+
+for t_yr in t_array_snow:
+    M_cp_kg_s = calculate_M_cp(t_yr, t_gap) * M_J
+    M_dot_g_s = calculate_mdot_g(t_yr, t_gap) * M_J / (365.25 * 24 * 3600)
+    L_cp_s = calculate_L_cp(t_yr, t_gap)
+    
+    r_snow_cm = calculate_snow_line_radius(M_cp_kg_s, M_dot_g_s, alpha, r_gg, L_cp_s)
+    r_snow_list.append(r_snow_cm / R_J)
+
+# --- グラフ描画 ---
+plt.figure(figsize=(9, 6))
+
+# スノーラインの位置
+plt.plot(t_array_snow, r_snow_list, color='navy', linestyle='--', linewidth=2.5, label='Snow Line ($r_{snow}$)')
+
+# 各衛星の軌道進化を重ねてプロット（不要な場合はこのforループをコメントアウト）
+for i, sat in enumerate(satellites):
+    if len(sat.history_t) > 0:
+        plt.plot(sat.history_t, sat.history_r, label=sat.name, color=colors[i], linewidth=1.8, alpha=0.85)
+
+# 参考: 現在のガリレオ衛星の軌道位置を薄い横線で表示
+for name, r_fix in fixed_orbits.items():
+    plt.axhline(y=r_fix / R_J, color='gray', linestyle=':', linewidth=0.8, alpha=0.5)
+
+plt.xscale('log')
+plt.yscale('log') # 軌道半径を対数にしたい場合（線形が見やすければこの行をコメントアウト）
+plt.xlim(1.0e6, t_max_year)
+plt.ylim(1.0, 55.0)
+plt.xlabel('Time (Years)', fontsize=13)
+plt.ylabel('Orbital Radius ($R_J$)', fontsize=13)
+plt.title('スノーラインの位置と衛星軌道の時間進化', fontsize=15)
+plt.legend(fontsize=11, loc='upper right')
+plt.grid(True, which="both", linestyle=":", alpha=0.6)
+plt.tight_layout()
+plt.savefig("snowline_evolution_central_flax.png")
+plt.close()
+
+# ==========================================
+# 1. 空間分布の一括計算（4時刻 × 軌道半径を1回だけ計算）
+# ==========================================
+snapshot_times = [1.0e6, 3.0e6, 1.0e7, 3.0e7]  # 比較する4つの時刻 [yr]
+colors_snap = ['tab:purple', 'tab:green', 'tab:cyan', 'tab:orange']
+
+# 外側 (50 R_J) から内側 (1 R_J) へ向かう軌道半径の配列（降順）
+# ※ 点数は150〜300程度で調整してください
+r_array_RJ_desc = np.logspace(np.log10(50.0), np.log10(1.0), 200)
+r_array_desc = r_array_RJ_desc * R_J
+
+# 各時刻の計算結果をまとめて保存する辞書
+snapshot_profiles = {}
+
+print("空間分布（4時刻）を一括計算しています...")
+for t_snap in snapshot_times:
+    M_cp_MJ_s = calculate_M_cp(t_snap, t_gap)
+    M_cp_kg_s = M_cp_MJ_s * M_J
+    M_dot_g_kg_s_s = calculate_mdot_g(t_snap, t_gap) * M_J / (365.25 * 24 * 3600)
+    M_dot_p_s = x * M_dot_g_kg_s_s
+    L_cp_s = calculate_L_cp(t_snap, t_gap)
+
+    curr_r = 50.0 * R_J
+    curr_Rd = 1e-2  # 外縁での初期半径 [cm]
+
+    data = {
+        'r_RJ': [],
+        'Rd_eff': [],
+        'v_r_ms': [],
+        'v_pp_ms': [],
+        'st_actual': [],
+        'st_drift': [],
+        'st_frag': [],
+        'is_frag': [],
+        'r_snow_RJ': None
+    }
+
+    for r_val in r_array_desc:
+        st_p_val, next_Rd = calculate_st_p_integrated_relay(
+            M_cp_kg_s, M_dot_g_kg_s_s, alpha, r_gg, L_cp_s, M_dot_p_s,
+            target_r=r_val,
+            start_r=curr_r,
+            start_R_d=curr_Rd,
+            rho_int=rho_int
+        )
+        curr_r = r_val
+        curr_Rd = next_Rd
+
+        _, q_val = calculate_p_q(M_cp_kg_s, M_dot_g_kg_s_s, r_val, alpha, r_gg, L_cp_s)
+        T_d_val, Sigma_g_val = calculate_disk_structure(
+            M_cp_kg_s, M_dot_g_kg_s_s, r_val, alpha, r_gg, L_cp_s, q_guess=q_val
+        )
+        if np.isnan(T_d_val):
+            continue
+
+        v_K_val = np.sqrt(G * M_cp_kg_s / r_val)
+        Omega_K_val = v_K_val / r_val
+        c_s_val = np.sqrt((k_B * T_d_val) / m_g)
+        H_g_val = c_s_val / Omega_K_val
+        eta_val, _ = calculate_eta(M_cp_kg_s, M_dot_g_kg_s_s, r_val, alpha, r_gg, L_cp_s)
+        eta_safe_val = max(abs(eta_val), 1e-15)
+
+        # --- ペブル実効半径 ---
+        Rd_eff = (st_p_val**2) * (3.0 * Sigma_g_val * eta_safe_val * r_val) / (
+            8.0 * np.sqrt(2.0 * np.pi) * rho_int * H_g_val
+        )
+
+        # --- 落下速度・衝突速度 ---
+        v_r_cgs = abs(-2.0 * (st_p_val / (st_p_val**2 + 1.0)) * eta_safe_val * v_K_val)
+        v_t_cgs = np.sqrt(3.0 * alpha * st_p_val) * c_s_val
+        v_pp_cgs = np.sqrt((0.5 * v_r_cgs)**2 + v_t_cgs**2)
+
+        # --- ドリフト限界・破壊限界の St_p ---
+        St_sq = (8.0 * np.sqrt(2.0 * np.pi) / 3.0) * (rho_int * H_g_val * next_Rd) / (
+            Sigma_g_val * eta_safe_val * r_val
+        )
+        st_drift = np.sqrt(max(St_sq, 1e-20))
+
+        rho_g_val = Sigma_g_val / (np.sqrt(2.0 * np.pi) * H_g_val)
+        P_gas_val = rho_g_val * c_s_val**2
+        P_H2O_val = max(1.7e-4 * P_gas_val, 1e-20)
+        T_snow_val = 6070.0 / (30.86 - np.log(P_H2O_val))
+
+        if T_d_val >= T_snow_val and data['r_snow_RJ'] is None:
+            data['r_snow_RJ'] = r_val / R_J
+
+        v_cr = 500.0 if T_d_val >= T_snow_val else 5000.0
+        term_a = -3.0 * alpha * c_s_val**2
+        term_b = np.sqrt(9.0 * alpha**2 * c_s_val**4 + 4.0 * eta_safe_val**2 * r_val**2 * Omega_K_val**2 * v_cr**2)
+        term_c = 2.0 * eta_safe_val**2 * r_val**2 * Omega_K_val**2
+        st_frag = (term_a + term_b) / term_c
+
+        # 結果を格納
+        data['r_RJ'].append(r_val / R_J)
+        data['Rd_eff'].append(Rd_eff)
+        data['v_r_ms'].append(v_r_cgs / 100.0)
+        data['v_pp_ms'].append(v_pp_cgs / 100.0)
+        data['st_actual'].append(st_p_val)
+        data['st_drift'].append(st_drift)
+        data['st_frag'].append(st_frag)
+        data['is_frag'].append(st_frag < st_drift)
+
+    # 後でマスク処理しやすいように numpy 配列に変換
+    for key in ['r_RJ', 'Rd_eff', 'v_r_ms', 'v_pp_ms', 'st_actual', 'st_drift', 'st_frag', 'is_frag']:
+        data[key] = np.array(data[key])
+
+    snapshot_profiles[t_snap] = data
+
+
+# ==========================================
+# 2. グラフ描画（保存した snapshot_profiles を再利用）
+# ==========================================
+
+# --- グラフA: 軌道半径に対するペブル半径の空間分布 ---
+plt.figure(figsize=(9, 6))
+for t_snap, col in zip(snapshot_times, colors_snap):
+    d = snapshot_profiles[t_snap]
+    plt.plot(d['r_RJ'], d['Rd_eff'], label=f't = {t_snap/1e6:.0f} Myr', color=col, linewidth=2)
+
+plt.xscale('log')
+plt.yscale('log')
+for name, r_fix in fixed_orbits.items():
+    plt.axvline(x=r_fix / R_J, color='gray', linestyle=':', alpha=0.6)
+    plt.text(r_fix / R_J, plt.ylim()[0], name, rotation=90,
+             verticalalignment='bottom', horizontalalignment='right', fontsize=9, color='gray')
+
+plt.xlabel('Orbital Radius ($R_J$)', fontsize=14)
+plt.ylabel('Pebble Radius $R_d$ (cm)', fontsize=14)
+plt.title('軌道半径に対するペブル半径の進化', fontsize=16)
+plt.xticks([1, 2, 5, 10, 20, 50], ['1', '2', '5', '10', '20', '50'], fontsize=12)
+plt.legend(fontsize=12)
+plt.grid(True, which="both", linestyle=":", alpha=0.7)
+plt.tight_layout()
+plt.savefig("pebble_radius_vs_r_central_flux.png")
+plt.close()
+
+
+# --- グラフB: 軌道半径に対するダストの落下速度・衝突速度の空間分布 ---
+fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(9, 10), sharex=True)
+for t_snap, col in zip(snapshot_times, colors_snap):
+    d = snapshot_profiles[t_snap]
+    label_str = f't = {t_snap/1e6:.0f} Myr'
+    ax1.plot(d['r_RJ'], d['v_r_ms'],  label=label_str, color=col, linewidth=2)
+    ax2.plot(d['r_RJ'], d['v_pp_ms'], label=label_str, color=col, linewidth=2)
+
+ax1.set_xscale('log')
+ax1.set_yscale('log')
+ax1.set_ylabel('Radial Drift Speed $|v_r|$ (m/s)', fontsize=13)
+ax1.set_title('軌道半径に対するダストの落下速度と衝突速度の進化', fontsize=15)
+ax1.legend(fontsize=11, loc='upper right')
+ax1.grid(True, which="both", linestyle=":", alpha=0.7)
+
+ax2.set_xscale('log')
+ax2.set_yscale('log')
+ax2.set_xlabel('Orbital Radius ($R_J$)', fontsize=13)
+ax2.set_ylabel('Collision Speed $v_{pp}$ (m/s)', fontsize=13)
+ax2.axhline(y=50.0, color='blue', linestyle='--', linewidth=1.2, alpha=0.8, label='$v_{cr}$ = 50 m/s (Ice)')
+ax2.axhline(y=5.0,  color='red',  linestyle='--', linewidth=1.2, alpha=0.8, label='$v_{cr}$ = 5 m/s (Rock)')
+ax2.set_xticks([1, 2, 5, 10, 20, 50])
+ax2.set_xticklabels(['1', '2', '5', '10', '20', '50'], fontsize=12)
+ax2.legend(fontsize=10, loc='lower left', ncol=2)
+ax2.grid(True, which="both", linestyle=":", alpha=0.7)
+
+for ax in (ax1, ax2):
+    y_min = ax.get_ylim()[0]
+    for name, r_fix in fixed_orbits.items():
+        ax.axvline(x=r_fix / R_J, color='gray', linestyle=':', alpha=0.6)
+        ax.text(r_fix / R_J, y_min, name, rotation=90,
+                verticalalignment='bottom', horizontalalignment='right', fontsize=9, color='gray')
+
+plt.tight_layout()
+plt.savefig("dust_velocities_vs_r_central_flux.png")
+plt.close()
+
+
+# --- グラフC: 軌道半径に対する St_p と衝突破壊制限領域の可視化 ---
+fig, axes = plt.subplots(2, 2, figsize=(13, 9), sharex=True, sharey=True)
+axes = axes.flatten()
+
+print("=" * 50)
+print("衝突破壊によって St_p が制限されている軌道範囲")
+print("=" * 50)
+
+for idx, t_snap in enumerate(snapshot_times):
+    ax = axes[idx]
+    d = snapshot_profiles[t_snap]
+
+    ax.plot(d['r_RJ'], d['st_drift'],  color='tab:blue', linestyle=':',  linewidth=1.8, label=r'$\mathrm{St}_{\mathrm{drift}}$ ')
+    ax.plot(d['r_RJ'], d['st_frag'],   color='tab:red',  linestyle='--', linewidth=1.8, label=r'$\mathrm{St}_{\mathrm{frag}}$ ')
+    ax.plot(d['r_RJ'], d['st_actual'], color='black',    linestyle='-',  linewidth=2.5, label=r'$\mathrm{St}_p$')
+
+    if d['r_snow_RJ'] is not None:
+        ax.axvline(x=d['r_snow_RJ'], color='deepskyblue', linestyle='-.', linewidth=1.3, label=f"Snow line ({d['r_snow_RJ']:.1f} $R_J$)")
+
+    ax.set_xscale('log')
+    ax.set_yscale('log')
+    ax.set_title(f't = {t_snap/1e6:.0f} Myr', fontsize=13)
+    ax.grid(True, which="both", linestyle=":", alpha=0.6)
+
+    y_min_plot, y_max_plot = 1e-4, 1e1
+    ax.set_ylim(y_min_plot, y_max_plot)
+    #ax.fill_between(d['r_RJ'], y_min_plot, y_max_plot, where=d['is_frag'],
+                    #color='red', alpha=0.12, label='Fragmentation-limited')
+
+    for name, r_fix in fixed_orbits.items():
+        ax.axvline(x=r_fix / R_J, color='gray', linestyle=':', alpha=0.5)
+        ax.text(r_fix / R_J, y_min_plot * 1.2, name, rotation=90,
+                verticalalignment='bottom', horizontalalignment='right', fontsize=8, color='gray')
+
+    ax.legend(fontsize=8.5, loc='lower right')
+
+    if np.any(d['is_frag']):
+        r_frag_max = np.max(d['r_RJ'][d['is_frag']])
+        r_frag_min = np.min(d['r_RJ'][d['is_frag']])
+        snow_str = f"{d['r_snow_RJ']:.2f} R_J" if d['r_snow_RJ'] is not None else "なし (1 R_Jより内側)"
+        print(f"[t = {t_snap/1e6:2.0f} Myr] 破壊制限領域: {r_frag_min:.2f} ～ {r_frag_max:.2f} R_J  (スノーライン: {snow_str})")
+    else:
+        print(f"[t = {t_snap/1e6:2.0f} Myr] 破壊制限領域: なし（全域でドリフト制限）")
+
+print("=" * 50)
+
+for ax in axes[2:]:
+    ax.set_xlabel('Orbital Radius ($R_J$)', fontsize=13)
+    ax.set_xticks([1, 2, 5, 10, 20, 50])
+    ax.set_xticklabels(['1', '2', '5', '10', '20', '50'], fontsize=11)
+
+for ax in (axes[0], axes[2]):
+    ax.set_ylabel(r'Stokes Number $\mathrm{St}_p$', fontsize=13)
+
+fig.suptitle('ペブルのストークス数と衝突破壊による制限領域の進化', fontsize=15)
+plt.tight_layout()
+plt.savefig("stokes_fragmentation_regime_central_flux.png")
+plt.close()
