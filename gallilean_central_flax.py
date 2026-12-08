@@ -29,6 +29,8 @@ T_bg = (L_sun_early / (16.0 * np.pi * a_J**2 * sigma_sb))**0.25 # 太陽輻射�
 rho_ice = 1.4              # 氷の密度 (g/cm^3)
 rho_rock = 3.0             # 岩石の密度 (g/cm^3)
 rho_int= 1.4e-1                # ダストの内部密度 (g/cm^3)
+M_earth = 5.972e27  # 地球質量 [g]
+M_sun   = 1.989e33  # 太陽質量 [g]
 
 # ====================
 # ======================
@@ -145,6 +147,8 @@ def calculate_disk_structure(M_cp_kg, M_dot_g_kg_s, r, alpha, r_gg, L_cp, q_gues
         T_d_solution = newton(balance_equation, x0=T_guess)
     except RuntimeError:
         print(f"警告: ニュートン法が収束しませんでした (r={r/R_J:.2f} R_J)")
+        if return_components:
+            return np.nan, np.nan, np.nan, np.nan, np.nan
         return np.nan, np.nan
         
     c_s_final = np.sqrt((k_B * T_d_solution) / m_g)
@@ -270,7 +274,7 @@ def calculate_st_p_integrated_relay(M_cp_kg, M_dot_g_kg_s, alpha, r_gg, L_cp, cu
             r_next = r_grid[i+1]
             dr = r_next - r_curr
             
-            p, q = calculate_p_q(M_cp_kg, M_dot_g_kg_s, r_curr, alpha, r_gg, L_cp)
+            # p, q = calculate_p_q(M_cp_kg, M_dot_g_kg_s, r_curr, alpha, r_gg, L_cp)
             T_d, Sigma_g = calculate_disk_structure(M_cp_kg, M_dot_g_kg_s, r_curr, alpha, r_gg, L_cp, q_guess=0.5)
             if np.isnan(T_d): continue
                 
@@ -573,6 +577,26 @@ def calculate_Ts_strict(rho_s, C_p, dRs_dt, M_dot_s, u_i, R_s, T_d):
     T_s_strict = newton(energy_balance, x0=T_s_guess)
     return T_s_strict, T_s_guess
 
+# 2:1　軌道共鳴捕獲の臨界移動時間を計算するコード
+def calculate_t_crit(M_in, M_cp, r_in, C_MMR):
+    """
+    Parameters
+    ----------
+    M_in  : float  内側の衛星の質量 [g]
+    M_cp  : float  中心惑星（木星）の質量 [g]
+    r_in  : float  内側の衛星の軌道半径 [cm]
+    C_MMR : float  捕獲係数（質量比 M_out/M_in に応じて Table 1 の値を設定）
+    """
+    if M_in <= 0.0:
+        return np.inf
+
+    # 内側の衛星の公転周期 T_in [s]
+    T_in = 2.0 * np.pi * np.sqrt(r_in**3 / (G * M_cp))
+
+    # 臨界移動時間 t_crit [s]
+    t_crit = C_MMR * (M_in / M_earth)**(-4.0 / 3.0) * (M_cp / M_sun)**(4.0 / 3.0) * T_in
+    return t_crit
+
 # ==========================================
 # 1. 複数衛星を管理するクラスの定義
 # ==========================================
@@ -587,6 +611,7 @@ class Satellite:
         # ★ 追加: 蓄積された氷の総質量（初期の種は氷と岩石半々と仮定）
         self.M_ice = self.M_s * 0.5
         self.M_rock = self.M_s * 0.5  
+        self.res_partner = None
         
         # 記録用リスト
         self.history_t, self.history_Rs, self.history_r, self.history_Ts = [], [], [], []
@@ -630,7 +655,7 @@ satellites = [
     Satellite("Io",       1.00e6, 50.0 * R_J),
     Satellite("Europa",   1.25e6, 50.0 * R_J),
     Satellite("Ganymede", 1.50e6, 50.0 * R_J),
-    Satellite("Callisto", 1.7e6, 50.0 * R_J)
+    Satellite("Callisto", 1.70e6, 50.0 * R_J)
 ]
 
 # ==========================================
@@ -805,9 +830,10 @@ while t_year <= t_max_year:
         # 5. 従来の固定値(b_t1)の代わりに beta を使って v_t1 を計算
         v_t1 = calculate_v_t1(b_t1, sat.M_s, M_cp_kg, Sigma_g, sat.r_orb, v_K, c_s)
         v_ad = calculate_v_ad(st_p, eta, v_K)
+        v_ad_sat = calculate_v_ad(St_s, eta, v_K)
 
         # 最終的な移動速度
-        v_mig = calculate_v_ad(St_s, eta, v_K) + v_t1
+        v_mig = v_ad_sat + v_t1
         u_i = calculate_u_i(G, sat.M_s, sat.R_s, delta_v, st_p, Omega_K)
         Ts_strict, _ = calculate_Ts_strict(sat.rho_s, C_p, dRs_dt, M_dot_s, u_i, sat.R_s, T_d)
 
@@ -833,27 +859,55 @@ while t_year <= t_max_year:
         sat.next_R_out = R_out
         sat.next_R_B = R_B
         sat.next_P_surf = P_surf_cgs
+        sat.next_v_ad_sat = v_ad_sat
+        sat.next_v_t1 = v_t1
 
 
-    # --- ② 軌道共鳴チェック（内側の衛星から外側へ順番に判定） ---
-    active_sats.sort(key=lambda s: s.r_orb)
+        # --- ② 軌道共鳴チェック（内側の衛星から外側へ順番に判定） ---
+        active_sats.sort(key=lambda s: s.r_orb)
+        dt_sec = dt_year * 365.25 * 24.0 * 3600.0  # 1ステップの時間 [s]
+
+        for i, sat in enumerate(active_sats):
+            # イオはキャビティ（空洞の端）で止まる
+            if sat.next_r_orb < 5.89 * R_J:
+                sat.next_r_orb = 5.89 * R_J
+
+            # 2:1軌道共鳴の判定
+            if i > 0:
+                inner_sat = active_sats[i-1]
+
+            # 既に特定のパートナーと共鳴中なら、そのパートナーの 2^(2/3) 倍に固定する
+                if sat.res_partner is not None:
+                    sat.next_r_orb = sat.res_partner.next_r_orb * (2.0**(2.0 / 3.0))
+
+            # 共鳴位置を外側から内側へ跨いだ瞬間にのみ捕獲判定を行う
+                else:
+                    prev_res_pos = inner_sat.r_orb * (2.0**(2.0 / 3.0))
+                    next_res_pos = inner_sat.next_r_orb * (2.0**(2.0 / 3.0))
+
+                    if sat.r_orb >= prev_res_pos and sat.next_r_orb < next_res_pos:
+                        v_mig = abs(sat.r_orb - sat.next_r_orb) / dt_sec
+                        t_mig = sat.r_orb / v_mig if v_mig > 0 else np.inf
+
+                        # Table 1 に基づき、質量比 M_out / M_in に応じて C_MMR を切り替え（2:1共鳴）
+                        mass_ratio = sat.M_s / inner_sat.M_s
+                        C_MMR = 1.0e7 if mass_ratio <= 0.1 else 1.0e6
+
+                        t_crit = calculate_t_crit(inner_sat.M_s, M_cp_kg, inner_sat.r_orb, C_MMR=C_MMR)
+
+                        # ★ デバッグ出力（単位を年 [yr] にして確認）
+                        sec_yr = 365.25 * 24.0 * 3600.0
+                        print(f"[central_flax.py] t={t_year:.3e} yr | {sat.name} -> {inner_sat.name} | "
+                            f"t_mig={t_mig/sec_yr:.2e} yr, t_crit={t_crit/sec_yr:.2e} yr, ratio={mass_ratio:.2f} | "
+                            f"T_d={sat.next_T_d:.1f} K, M_in={inner_sat.M_s/1000:.2e} kg, r_in ={inner_sat.r_orb/R_J:.2f} R_J | "
+                            f"v_ad={sat.next_v_ad_sat:.2e} cm/s, v_t1={sat.next_v_t1:.2e} cm/s")
+
+                        if t_mig > t_crit:
+                            sat.res_partner = inner_sat
+                            sat.next_r_orb = next_res_pos
+
+
     
-    for i, sat in enumerate(active_sats):
-        # イオはキャビティ（空洞の端）で止まる
-        if sat.next_r_orb < 5.89 * R_J:
-            sat.next_r_orb = 5.89 * R_J
-            
-     # 2:1軌道共鳴の判定（すぐ内側の衛星の 1.5874倍 の位置で止まる）
-        if i > 0:
-            resonance_pos = active_sats[i-1].next_r_orb * (2.0**(2/3))
-            
-            # 追加: 前のステップで既に共鳴に捕獲されていたか（位置が揃っていたか）を判定
-            was_in_resonance = (sat.r_orb <= active_sats[i-1].r_orb * (2.0**(2/3)) * 1.001)
-            
-            # 修正: 内側に食い込むのを防ぐだけでなく、既に捕獲されている場合は軌道を固定する
-            if sat.next_r_orb < resonance_pos or was_in_resonance:
-                sat.next_r_orb = resonance_pos           
-        
         # 状態を確定し、リストに記録
         sat.r_orb, sat.R_s, sat.M_s = sat.next_r_orb, sat.next_R_s, sat.next_M_s
         sat.M_ice = sat.next_M_ice

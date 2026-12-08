@@ -22,6 +22,9 @@ C_p = 1.4e7               # 比熱 (erg/g/K)
 gamma = 1.4
 rho_ice = 1.4              # 氷の密度 (g/cm^3)
 rho_rock = 3.0             # 岩石の密度 (g/cm^3)
+M_earth = 5.972e27
+M_sun   = 1.989e33
+
 # ==========================================
 # 事前準備：物理量を計算する関数群
 # ==========================================
@@ -239,6 +242,7 @@ def calculate_v_t1(b_t1, M_s, M_cp, Sigma_g, r, v_K, c_s):
     v_t1 = b_t1 * term1 * term2 * term3 * v_K
     return v_t1
 
+
 # ==========================================
 # Paardekooper et al. (2011) に由来する関数群
 # ==========================================
@@ -416,6 +420,10 @@ def calculate_Ts_strict(rho_s, C_p, dRs_dt, M_dot_s, u_i, R_s, T_d):
     T_s_strict = newton(energy_balance, x0=T_s_guess)
     return T_s_strict, T_s_guess
 
+def calculate_t_crit(M_in, M_cp, r_in, C_MMR=1.0e6):
+    T_in = 2.0 * np.pi * np.sqrt(r_in**3 / (G * M_cp))
+    return C_MMR * (M_in / M_earth)**(-4.0 / 3.0) * (M_cp / M_sun)**(4.0 / 3.0) * T_in
+
 # ==========================================
 # 1. 複数衛星を管理するクラスの定義
 # ==========================================
@@ -428,7 +436,8 @@ class Satellite:
         self.rho_s = 1.9       # 密度 (cm/g)
         self.M_s = (4.0/3.0) * np.pi * self.R_s**3 * self.rho_s
         self.M_ice = self.M_s * 0.5
-        self.M_rock = self.M_s * 0.5  
+        self.M_rock = self.M_s * 0.5 
+        self.res_logged = False 
 
         
         # 記録用リスト
@@ -604,8 +613,9 @@ while t_year <= t_max_year:
         # 5. 従来の固定値(b_t1)の代わりに beta を使って v_t1 を計算
         v_t1 = calculate_v_t1(b_t1, sat.M_s, M_cp_kg, Sigma_g, sat.r_orb, v_K, c_s)
         v_ad = calculate_v_ad(st_p, eta, v_K)
+        v_ad_sat = calculate_v_ad(St_s, eta, v_K)
         # 最終的な移動速度
-        v_mig = calculate_v_ad(St_s, eta, v_K) + v_t1
+        v_mig = v_ad_sat + v_t1
         u_i = calculate_u_i(G, sat.M_s, sat.R_s, delta_v, st_p, Omega_K)
         Ts_strict, _ = calculate_Ts_strict(sat.rho_s, C_p, dRs_dt, M_dot_s, u_i, sat.R_s, T_d)
         
@@ -630,6 +640,8 @@ while t_year <= t_max_year:
         sat.next_R_out = R_out
         sat.next_R_B = R_B
         sat.next_P_surf = P_surf_cgs
+        sat.next_v_ad_sat = v_ad_sat
+        sat.next_v_t1 = v_t1
 
         # --- 追加: 氷質量の獲得 ---
         dM_s = sat.next_M_s - sat.M_s  # このステップで獲得した質量
@@ -650,14 +662,27 @@ while t_year <= t_max_year:
             
      # 2:1軌道共鳴の判定（すぐ内側の衛星の 1.5874倍 の位置で止まる）
         if i > 0:
-            resonance_pos = active_sats[i-1].next_r_orb * (2.0**(2/3))
-            
-            # 追加: 前のステップで既に共鳴に捕獲されていたか（位置が揃っていたか）を判定
-            was_in_resonance = (sat.r_orb <= active_sats[i-1].r_orb * (2.0**(2/3)) * 1.001)
-            
-            # 修正: 内側に食い込むのを防ぐだけでなく、既に捕獲されている場合は軌道を固定する
+            inner_sat = active_sats[i-1]
+            resonance_pos = inner_sat.next_r_orb * (2.0**(2/3))
+            was_in_resonance = (sat.r_orb <= inner_sat.r_orb * (2.0**(2/3)) * 1.001)
+
             if sat.next_r_orb < resonance_pos or was_in_resonance:
-                sat.next_r_orb = resonance_pos           
+                # ★ 初めて共鳴に捕獲された瞬間だけ表示
+                if not sat.res_logged:
+                    dt_sec = dt_year * 365.25 * 24.0 * 3600.0
+                    v_mig_chk = abs(sat.r_orb - sat.next_r_orb) / dt_sec
+                    t_mig_chk = sat.r_orb / v_mig_chk if v_mig_chk > 0 else np.inf
+                    mass_ratio = sat.M_s / inner_sat.M_s
+                    C_MMR = 1.0e7 if mass_ratio <= 0.1 else 1.0e6
+                    t_crit_chk = calculate_t_crit(inner_sat.M_s, M_cp_kg, inner_sat.r_orb, C_MMR=C_MMR)
+                    sec_yr = 365.25 * 24.0 * 3600.0
+                    print(f"[beta.py] t={t_year:.3e} yr | {sat.name} -> {inner_sat.name} | "
+                          f"t_mig={t_mig_chk/sec_yr:.2e}, t_crit={t_crit_chk/sec_yr:.2e} | "
+                          f"T_d={sat.next_T_d:.1f} K, M_in={inner_sat.M_s/1000:.2e} kg, r_in ={inner_sat.r_orb/R_J:.2f} R_J | "
+                          f"v_ad={sat.next_v_ad_sat:.2e} cm/s, v_t1={sat.next_v_t1:.2e} cm/s")
+                    sat.res_logged = True
+
+                sat.next_r_orb = resonance_pos         
         
         # 状態を確定し、リストに記録
         sat.r_orb, sat.R_s, sat.M_s = sat.next_r_orb, sat.next_R_s, sat.next_M_s
