@@ -861,6 +861,8 @@ while t_year <= t_max_year:
         sat.next_P_surf = P_surf_cgs
         sat.next_v_ad_sat = v_ad_sat
         sat.next_v_t1 = v_t1
+        sat.next_St_s = St_s
+        sat.next_eta = eta
 
 
         # --- ② 軌道共鳴チェック（内側の衛星から外側へ順番に判定） ---
@@ -900,7 +902,8 @@ while t_year <= t_max_year:
                         print(f"[central_flax.py] t={t_year:.3e} yr | {sat.name} -> {inner_sat.name} | "
                             f"t_mig={t_mig/sec_yr:.2e} yr, t_crit={t_crit/sec_yr:.2e} yr, ratio={mass_ratio:.2f} | "
                             f"T_d={sat.next_T_d:.1f} K, M_in={inner_sat.M_s/1000:.2e} kg, r_in ={inner_sat.r_orb/R_J:.2f} R_J | "
-                            f"v_ad={sat.next_v_ad_sat:.2e} cm/s, v_t1={sat.next_v_t1:.2e} cm/s")
+                            f"v_ad={sat.next_v_ad_sat:.2e} cm/s, v_t1={sat.next_v_t1:.2e} cm/s | "
+                            f"St_s={sat.next_St_s:.2e}, eta={sat.next_eta:.2e}")
 
                         if t_mig > t_crit:
                             sat.res_partner = inner_sat

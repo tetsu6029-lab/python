@@ -642,6 +642,8 @@ while t_year <= t_max_year:
         sat.next_P_surf = P_surf_cgs
         sat.next_v_ad_sat = v_ad_sat
         sat.next_v_t1 = v_t1
+        sat.next_St_s = St_s
+        sat.next_eta = eta
 
         # --- 追加: 氷質量の獲得 ---
         dM_s = sat.next_M_s - sat.M_s  # このステップで獲得した質量
@@ -679,7 +681,8 @@ while t_year <= t_max_year:
                     print(f"[beta.py] t={t_year:.3e} yr | {sat.name} -> {inner_sat.name} | "
                           f"t_mig={t_mig_chk/sec_yr:.2e}, t_crit={t_crit_chk/sec_yr:.2e} | "
                           f"T_d={sat.next_T_d:.1f} K, M_in={inner_sat.M_s/1000:.2e} kg, r_in ={inner_sat.r_orb/R_J:.2f} R_J | "
-                          f"v_ad={sat.next_v_ad_sat:.2e} cm/s, v_t1={sat.next_v_t1:.2e} cm/s")
+                          f"v_ad={sat.next_v_ad_sat:.2e} cm/s, v_t1={sat.next_v_t1:.2e} cm/s | "
+                          f"St_s={sat.next_St_s:.2e}, eta={sat.next_eta:.2e}")
                     sat.res_logged = True
 
                 sat.next_r_orb = resonance_pos         
