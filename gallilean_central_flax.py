@@ -624,6 +624,8 @@ class Satellite:
         self.history_R_B = []
         self.history_P_surf = []
         self.history_ice_frac = []
+        self.history_M_s = []
+        self.history_M_dot_s = []
 
 # シミュレーションの初期設定
 t_year = 1.0e6             # イオが捕獲される時間からスタート
@@ -863,54 +865,53 @@ while t_year <= t_max_year:
         sat.next_v_t1 = v_t1
         sat.next_St_s = St_s
         sat.next_eta = eta
+        sat.next_M_dot_s = M_dot_s
 
 
-        # --- ② 軌道共鳴チェック（内側の衛星から外側へ順番に判定） ---
-        active_sats.sort(key=lambda s: s.r_orb)
-        dt_sec = dt_year * 365.25 * 24.0 * 3600.0  # 1ステップの時間 [s]
+# --- ② 軌道共鳴チェック（内側の衛星から外側へ順番に判定） ---
+    active_sats.sort(key=lambda s: s.r_orb)
+    dt_sec = dt_year * 365.25 * 24.0 * 3600.0  # 1ステップの時間 [s]
 
-        for i, sat in enumerate(active_sats):
-            # イオはキャビティ（空洞の端）で止まる
-            if sat.next_r_orb < 5.89 * R_J:
-                sat.next_r_orb = 5.89 * R_J
+    for i, sat in enumerate(active_sats):
+        # イオはキャビティ（空洞の端）で止まる
+        if sat.next_r_orb < 5.89 * R_J:
+            sat.next_r_orb = 5.89 * R_J
 
-            # 2:1軌道共鳴の判定
-            if i > 0:
-                inner_sat = active_sats[i-1]
+        # 2:1軌道共鳴の判定
+        if i > 0:
+            inner_sat = active_sats[i-1]
 
             # 既に特定のパートナーと共鳴中なら、そのパートナーの 2^(2/3) 倍に固定する
-                if sat.res_partner is not None:
-                    sat.next_r_orb = sat.res_partner.next_r_orb * (2.0**(2.0 / 3.0))
+            if sat.res_partner is not None:
+                sat.next_r_orb = sat.res_partner.next_r_orb * (2.0**(2.0 / 3.0))
 
             # 共鳴位置を外側から内側へ跨いだ瞬間にのみ捕獲判定を行う
-                else:
-                    prev_res_pos = inner_sat.r_orb * (2.0**(2.0 / 3.0))
-                    next_res_pos = inner_sat.next_r_orb * (2.0**(2.0 / 3.0))
+            else:
+                prev_res_pos = inner_sat.r_orb * (2.0**(2.0 / 3.0))
+                next_res_pos = inner_sat.next_r_orb * (2.0**(2.0 / 3.0))
 
-                    if sat.r_orb >= prev_res_pos and sat.next_r_orb < next_res_pos:
-                        v_mig = abs(sat.r_orb - sat.next_r_orb) / dt_sec
-                        t_mig = sat.r_orb / v_mig if v_mig > 0 else np.inf
+                if sat.r_orb >= prev_res_pos and sat.next_r_orb < next_res_pos:
+                    v_mig = abs(sat.r_orb - sat.next_r_orb) / dt_sec
+                    t_mig = sat.r_orb / v_mig if v_mig > 0 else np.inf
 
-                        # Table 1 に基づき、質量比 M_out / M_in に応じて C_MMR を切り替え（2:1共鳴）
-                        mass_ratio = sat.M_s / inner_sat.M_s
-                        C_MMR = 1.0e7 if mass_ratio <= 0.1 else 1.0e6
+                    # Table 1 に基づき、質量比 M_out / M_in に応じて C_MMR を切り替え（2:1共鳴）
+                    mass_ratio = sat.M_s / inner_sat.M_s
+                    C_MMR = 1.0e7 if mass_ratio <= 0.1 else 1.0e6
 
-                        t_crit = calculate_t_crit(inner_sat.M_s, M_cp_kg, inner_sat.r_orb, C_MMR=C_MMR)
+                    t_crit = calculate_t_crit(inner_sat.M_s, M_cp_kg, inner_sat.r_orb, C_MMR=C_MMR)
 
-                        # ★ デバッグ出力（単位を年 [yr] にして確認）
-                        sec_yr = 365.25 * 24.0 * 3600.0
-                        print(f"[central_flax.py] t={t_year:.3e} yr | {sat.name} -> {inner_sat.name} | "
-                            f"t_mig={t_mig/sec_yr:.2e} yr, t_crit={t_crit/sec_yr:.2e} yr, ratio={mass_ratio:.2f} | "
-                            f"T_d={sat.next_T_d:.1f} K, M_in={inner_sat.M_s/1000:.2e} kg, r_in ={inner_sat.r_orb/R_J:.2f} R_J | "
-                            f"v_ad={sat.next_v_ad_sat:.2e} cm/s, v_t1={sat.next_v_t1:.2e} cm/s | "
-                            f"St_s={sat.next_St_s:.2e}, eta={sat.next_eta:.2e}")
+                    # ★ デバッグ出力（単位を年 [yr] にして確認）
+                    sec_yr = 365.25 * 24.0 * 3600.0
+                    print(f"[central_flax.py] t={t_year:.3e} yr | {sat.name} -> {inner_sat.name} | "
+                          f"t_mig={t_mig/sec_yr:.2e} yr, t_crit={t_crit/sec_yr:.2e} yr, ratio={mass_ratio:.2f} | "
+                          f"T_d={sat.next_T_d:.1f} K, M_in={inner_sat.M_s/1000:.2e} kg, r_in={inner_sat.r_orb/R_J:.2f} R_J | "
+                          f"v_ad={sat.next_v_ad_sat:.2e} cm/s, v_t1={sat.next_v_t1:.2e} cm/s | "
+                          f"St_s={sat.next_St_s:.2e}, eta={sat.next_eta:.2e}")
 
-                        if t_mig > t_crit:
-                            sat.res_partner = inner_sat
-                            sat.next_r_orb = next_res_pos
+                    if t_mig > t_crit:
+                        sat.res_partner = inner_sat
+                        sat.next_r_orb = next_res_pos
 
-
-    
         # 状態を確定し、リストに記録
         sat.r_orb, sat.R_s, sat.M_s = sat.next_r_orb, sat.next_R_s, sat.next_M_s
         sat.M_ice = sat.next_M_ice
@@ -936,6 +937,9 @@ while t_year <= t_max_year:
         sat.history_R_out.append(sat.next_R_out / 100000.0)  # km単位に変換
         sat.history_P_surf.append(sat.next_P_surf / 10.0)    # ★ 追加: dyn/cm^2 から Pa に変換
         sat.history_ice_frac.append(sat.M_ice / sat.M_s)
+        sat.history_M_s.append(sat.M_s / 1000.0)             # ★ 追加: kg 単位で記録
+        sat.history_M_dot_s.append(sat.next_M_dot_s)
+
     t_year += dt_year
 
 # ==========================================
@@ -1755,4 +1759,45 @@ for ax in (axes[0], axes[2]):
 fig.suptitle('ペブルのストークス数と衝突破壊による制限領域の進化', fontsize=15)
 plt.tight_layout()
 plt.savefig("stokes_fragmentation_regime_central_flux.png")
+plt.close()
+
+# ==========================================
+# 追加: イオの質量変化 (1.00e6 ～ 1.428e6 yr) の出力・グラフ化
+# ==========================================
+model_tag = "central_flax"  # ★ beta.py に入れるときは "beta" に変更
+
+io = satellites[0]
+t_arr = np.array(io.history_t)
+mask = t_arr <= 1.428e6
+
+t_sub     = t_arr[mask]
+M_sub     = np.array(io.history_M_s)[mask]
+r_sub     = np.array(io.history_r)[mask]
+stp_sub   = np.array(io.history_st_p)[mask]
+peff_sub  = np.array(io.history_P_eff)[mask]
+mdots_sub = np.array(io.history_M_dot_s)[mask]
+
+# チェックポイント時刻での数値をターミナルに表示
+checkpoints = [1.05e6, 1.10e6, 1.15e6, 1.20e6, 1.25e6, 1.30e6, 1.346e6, 1.40e6, 1.428e6]
+print(f"\n=== [{model_tag}] Io の質量変化 (～ 1.428 Myr) ===")
+print(f"{'Time [Myr]':>10} | {'Mass [kg]':>11} | {'r [R_J]':>7} | {'St_p':>9} | {'P_eff':>9} | {'M_dot_s [g/s]':>13}")
+print("-" * 74)
+for tc in checkpoints:
+    idx = np.argmin(np.abs(t_sub - tc))
+    print(f"{t_sub[idx]/1e6:10.3f} | {M_sub[idx]:11.3e} | {r_sub[idx]:7.2f} | "
+          f"{stp_sub[idx]:9.2e} | {peff_sub[idx]:9.2e} | {mdots_sub[idx]:13.2e}")
+print("=" * 74)
+
+# 質量変化のグラフを保存
+plt.figure(figsize=(8, 5))
+plt.plot(t_sub / 1e6, M_sub, color='tab:orange', linewidth=2, label=f'Io ({model_tag})')
+plt.axvline(1.25, color='gray', linestyle=':', linewidth=1.2, label='Europa 出現 (1.25 Myr)')
+plt.xlabel('Time (Myr)')
+plt.ylabel('Io Mass (kg)')
+plt.title(f'Io の質量変化 (1.00 ～ 1.428 Myr) [{model_tag}]')
+plt.yscale('log')
+plt.grid(True, which='both', linestyle=':', alpha=0.6)
+plt.legend()
+plt.tight_layout()
+plt.savefig(f"io_mass_1.428Myr_{model_tag}.png")
 plt.close()

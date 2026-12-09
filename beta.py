@@ -450,6 +450,8 @@ class Satellite:
         self.history_R_out = []
         self.history_R_B = []
         self.history_P_surf = []
+        self.history_M_s = []        
+        self.history_M_dot_s = []  
 # シミュレーションの初期設定
 t_year = 1.0e6             # イオが捕獲される時間からスタート
 dt_year = 1000.0            # タイムステップ
@@ -556,7 +558,10 @@ while t_year <= t_max_year:
         
         M_dot_s = local_M_dot_p * P_eff
         
-        current_M_dot_p = current_M_dot_p - M_dot_s
+        if T_d >= T_snow_local:
+                current_M_dot_p = current_M_dot_p - (M_dot_s * 2.0)
+        else:
+                current_M_dot_p = current_M_dot_p - M_dot_s
 
 # 修正: ここでも局所の T_snow_local を使う
         f_ice = 0.5 if T_d < T_snow_local else 0.0
@@ -568,6 +573,7 @@ while t_year <= t_max_year:
         sat.next_M_ice = sat.M_ice + dM_s_total * f_ice
         sat.next_M_rock = sat.M_rock + dM_s_total * (1.0 - f_ice)
         sat.next_M_s = sat.next_M_ice + sat.next_M_rock
+        
         
         # 体積から新しい半径と平均密度を逆算
         V_next = (sat.next_M_ice / rho_ice) + (sat.next_M_rock / rho_rock)
@@ -644,7 +650,7 @@ while t_year <= t_max_year:
         sat.next_v_t1 = v_t1
         sat.next_St_s = St_s
         sat.next_eta = eta
-
+        sat.next_M_dot_s = M_dot_s
         # --- 追加: 氷質量の獲得 ---
         dM_s = sat.next_M_s - sat.M_s  # このステップで獲得した質量
         
@@ -711,6 +717,8 @@ while t_year <= t_max_year:
         sat.history_M_atm.append(sat.next_M_atm)
         sat.history_R_out.append(sat.next_R_out / 100000.0)  # km単位に変換
         sat.history_P_surf.append(sat.next_P_surf / 10.0)    # ★ 追加: dyn/cm^2 から Pa に変換
+        sat.history_M_s.append(sat.M_s / 1000.0)        # ★ 追加: kg 単位で記録
+        sat.history_M_dot_s.append(sat.next_M_dot_s)  # ★ 追加
     t_year += dt_year
 
 # ==========================================
@@ -1128,4 +1136,45 @@ plt.grid(True, which="both", linestyle=":", alpha=0.7)
 
 plt.tight_layout()
 plt.savefig("Evolution_of_Temperatures_all_satellites_fixed_orbits_beta.png")
+plt.close()
+
+# ==========================================
+# 追加: イオの質量変化 (1.00e6 ～ 1.428e6 yr) の出力・グラフ化
+# ==========================================
+model_tag = "beta.py"  # ★ beta.py に入れるときは "beta" に変更
+
+io = satellites[0]
+t_arr = np.array(io.history_t)
+mask = t_arr <= 1.428e6
+
+t_sub     = t_arr[mask]
+M_sub     = np.array(io.history_M_s)[mask]
+r_sub     = np.array(io.history_r)[mask]
+stp_sub   = np.array(io.history_st_p)[mask]
+peff_sub  = np.array(io.history_P_eff)[mask]
+mdots_sub = np.array(io.history_M_dot_s)[mask]
+
+# チェックポイント時刻での数値をターミナルに表示
+checkpoints = [1.05e6, 1.10e6, 1.15e6, 1.20e6, 1.25e6, 1.30e6, 1.346e6, 1.40e6, 1.428e6]
+print(f"\n=== [{model_tag}] Io の質量変化 (～ 1.428 Myr) ===")
+print(f"{'Time [Myr]':>10} | {'Mass [kg]':>11} | {'r [R_J]':>7} | {'St_p':>9} | {'P_eff':>9} | {'M_dot_s [g/s]':>13}")
+print("-" * 74)
+for tc in checkpoints:
+    idx = np.argmin(np.abs(t_sub - tc))
+    print(f"{t_sub[idx]/1e6:10.3f} | {M_sub[idx]:11.3e} | {r_sub[idx]:7.2f} | "
+          f"{stp_sub[idx]:9.2e} | {peff_sub[idx]:9.2e} | {mdots_sub[idx]:13.2e}")
+print("=" * 74)
+
+# 質量変化のグラフを保存
+plt.figure(figsize=(8, 5))
+plt.plot(t_sub / 1e6, M_sub, color='tab:orange', linewidth=2, label=f'Io ({model_tag})')
+plt.axvline(1.25, color='gray', linestyle=':', linewidth=1.2, label='Europa 出現 (1.25 Myr)')
+plt.xlabel('Time (Myr)')
+plt.ylabel('Io Mass (kg)')
+plt.title(f'Io の質量変化 (1.00 ～ 1.428 Myr) [{model_tag}]')
+plt.yscale('log')
+plt.grid(True, which='both', linestyle=':', alpha=0.6)
+plt.legend()
+plt.tight_layout()
+plt.savefig(f"io_mass_1.428Myr_{model_tag}.png")
 plt.close()
