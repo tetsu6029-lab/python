@@ -99,8 +99,8 @@ def calculate_disk_structure(M_cp_kg, M_dot_g_kg_s, r, alpha, r_gg, L_cp, q_gues
         H_g = c_s / Omega_K
         
         # 中心星からの輻射エネルギー (F_in)
-        derivative_term = 0.5 * s_const * (H_g / r) * (1.0 - q_guess)
-        F_in = 0.5 * (L_cp / (4.0 * np.pi * r**2)) * derivative_term
+        T_irr = (L_cp / (16.0 * np.pi * r**2 * sigma_sb))**0.25
+        F_in = sigma_sb * T_irr**4
 
         #  太陽からの輻射エネルギーフラックス (F_sun)
         F_sun = sigma_sb * T_bg**4
