@@ -63,18 +63,32 @@ def calculate_mdot_g(t, t_gap):
         M_dot_g = M_dot_g_gap
     return M_dot_g
 
-# 木星の光度 L_cp [erg/s] を時間発展で計算する関数(Marley 2007)
-def calculate_L_cp(t, t_gap):
+# 木星の光度 L_cp [erg/s] を時間発展で計算する関数 (Marley 2007 + 降着光度)
+def calculate_L_cp(t, t_gap, return_components=False):
     t_end = 3.0e7
-    L_gap = 1.5e-5 * L_sun      # ギャップ形成時の光度
-    L_end = 3.0e-7 * L_sun      # 計算終了時(t = 30Myr)の光度
-    
+    L_gap = 1.5e-5 * L_sun      # ギャップ形成時の収縮光度 [erg/s]
+    L_end = 3.0e-7 * L_sun      # 計算終了時 (t = 30 Myr) の収縮光度 [erg/s]
+    r_cav = 5.89 * R_J          # キャビティ内縁半径 [cm]
+    sec_yr = 365.25 * 24.0 * 3600.0
+
+    # 1. 収縮光度 L_cont [erg/s]
     if t <= t_gap:
-        return L_gap
-    elif t >= t_gap:
-        # 冷却モデルに合わせて対数スケール（指数関数的）で滑らかに減少させる
+        L_cont = L_gap
+    else:
         log_L = math.log10(L_gap) + (t - t_gap) / (t_end - t_gap) * (math.log10(L_end) - math.log10(L_gap))
-        return 10**log_L
+        L_cont = 10.0**log_L
+
+    # 2. 降着光度 L_acc [erg/s]
+
+    mdot_g_cgs = calculate_mdot_g(t, t_gap) * M_J / sec_yr
+    M_cp_cgs = calculate_M_cp(t, t_gap) * M_J
+    L_acc = G * M_cp_cgs * mdot_g_cgs * (1.0 / R_J - 1.0 / (2.0 * r_cav))
+    L_tot = L_cont + L_acc
+
+    if return_components:
+        return L_tot, L_cont, L_acc
+    return L_tot
+    
     
 
 # 円盤ガスの中面温度（T_d）、面密度を計算する関数
@@ -529,10 +543,10 @@ def calculate_u_i(G, M_s, R_s, delta_v, st_p, Omega_K):
 
 # P_effを計算する関数
 def calculate_P_eff(mu_s, delta_v, v_K, st_p, eta, h_p):
-    term1_inner = 0.32 * math.sqrt(abs((mu_s * delta_v / v_K) / (st_p * eta**2)))
-    term2_inner = 0.39 * (mu_s / (eta * h_p))
-    P_eff = (term1_inner**-2 + term2_inner**-2)**-0.5
-    return P_eff
+    P_2d = 0.32 * math.sqrt(abs((mu_s * delta_v / v_K) / (st_p * eta**2)))
+    P_3d = 0.39 * (mu_s / (eta * h_p))
+    P_eff = (P_2d**-2 + P_3d**-2)**-0.5
+    return P_eff, P_2d, P_3d
 
 # 衛星が保持する大気質量 (M_atm) を計算する関数
 def calculate_atmosphere_mass(M_s, R_s, M_cp_kg, r_orb, c_s, rho_g):
@@ -626,6 +640,9 @@ class Satellite:
         self.history_ice_frac = []
         self.history_M_s = []
         self.history_M_dot_s = []
+        self.history_P_2d = []
+        self.history_P_3d = []
+        
 
 # シミュレーションの初期設定
 t_year = 1.0e6             # イオが捕獲される時間からスタート
@@ -651,6 +668,9 @@ history_disk_mass_t = []
 history_disk_mass = []
 history_M_cp = []
 history_M_dot_g = []
+history_L_cont = []
+history_L_acc = []
+jupiter_dust_mass_g = 0.0
 
 # 4つの衛星（シード）を定義（Shibaike et al. 2019 に基づく時間差）
 satellites = [
@@ -670,12 +690,14 @@ while t_year <= t_max_year:
     M_cp_kg = M_cp_MJ * M_J
     M_dot_g_kg_s = calculate_mdot_g(t_year, t_gap) * M_J / (365.25 * 24 * 3600)
     M_dot_p_base = x * M_dot_g_kg_s
-    L_cp = calculate_L_cp(t_year, t_gap)
+    L_cp, L_cont, L_acc = calculate_L_cp(t_year, t_gap, return_components=True)
     current_disk_mass = calculate_disk_mass(M_cp_kg, M_dot_g_kg_s, alpha, r_gg, L_cp)
     history_disk_mass_t.append(t_year)
     history_disk_mass.append(current_disk_mass)
     history_M_cp.append(M_cp_MJ)
     history_M_dot_g.append(M_dot_g_kg_s)
+    history_L_cont.append(L_cont / L_sun)
+    history_L_acc.append(L_acc / L_sun)
 
    # --- 変更: 4大衛星の固定軌道における温度成分を計算して記録 ---
     for name, r_fixed in fixed_orbits.items():
@@ -714,6 +736,7 @@ while t_year <= t_max_year:
     
     current_M_dot_p = M_dot_p_base
     
+    
 
     # ★ 追加: ペブルの初期状態（円盤外縁）をセット
     current_pebble_r = 50.0 * R_J
@@ -737,6 +760,7 @@ while t_year <= t_max_year:
         X_H2O = 1.7e-4
         P_H2O_local = max(X_H2O * P_gas_local, 1e-20)
         T_snow_local = 6070.0 / (30.86 - np.log(P_H2O_local))
+       
             
         eta, H_g = calculate_eta(M_cp_kg, M_dot_g_kg_s, sat.r_orb, alpha, r_gg, L_cp)
         
@@ -759,7 +783,7 @@ while t_year <= t_max_year:
 
         mu_s = calculate_mu_s(sat.M_s, M_cp_kg)
         delta_v = calculate_delta_v(mu_s, eta, st_p, v_K)
-        P_eff = calculate_P_eff(mu_s, delta_v, v_K, st_p, eta, h_p)
+        P_eff, P_2d, P_3d = calculate_P_eff(mu_s, delta_v, v_K, st_p, eta, h_p)
 
         # ★ 追加必須: 雪線の内側なら、現場のフラックスを半分（岩石のみ）にする！
         local_M_dot_p = current_M_dot_p * 0.5 if T_d >= T_snow_local else current_M_dot_p
@@ -839,7 +863,6 @@ while t_year <= t_max_year:
         u_i = calculate_u_i(G, sat.M_s, sat.R_s, delta_v, st_p, Omega_K)
         Ts_strict, _ = calculate_Ts_strict(sat.rho_s, C_p, dRs_dt, M_dot_s, u_i, sat.R_s, T_d)
 
-
         
         # 次のステップの値を一時保存
         sat.next_r_orb = sat.r_orb + v_mig * (dt_year * 365.25 * 24 * 3600)
@@ -848,6 +871,8 @@ while t_year <= t_max_year:
         sat.next_b_t1 = b_t1
         sat.next_T_d = T_d
         sat.next_P_eff = P_eff
+        sat.next_P_2d = P_2d
+        sat.next_P_3d = P_3d
         sat.next_st_p = st_p
         sat.next_u_i = u_i
         sat.next_q = q
@@ -866,6 +891,20 @@ while t_year <= t_max_year:
         sat.next_St_s = St_s
         sat.next_eta = eta
         sat.next_M_dot_s = M_dot_s
+        sat.next_H_g = H_g
+        sat.next_H_p = H_p
+
+# ★ 修正: 全衛星の捕獲が終わった後、1ステップにつき1回だけ木星への落下量を積算する
+    # キャビティ内縁 (5.89 R_J = fixed_orbits["Io"]) の温度で氷の昇華を判定
+    Td_cav = fixed_histories["Io"]['Td'][-1]
+    T_snow_cav = fixed_histories["Io"]['T_snow'][-1]
+    jupiter_solid_fraction = 0.5 if Td_cav >= T_snow_cav else 1.0
+
+    if current_M_dot_p < -1.0e-10:
+        raise ValueError(f"木星へ向かうダストフラックスが負になりました (t={t_year:.3e} yr)")
+    current_M_dot_p = max(0.0, current_M_dot_p)
+
+    jupiter_dust_mass_g += current_M_dot_p * jupiter_solid_fraction * dt_year * 365.25 * 24.0 * 3600.0
 
 
 # --- ② 軌道共鳴チェック（内側の衛星から外側へ順番に判定） ---
@@ -906,7 +945,7 @@ while t_year <= t_max_year:
                           f"t_mig={t_mig/sec_yr:.2e} yr, t_crit={t_crit/sec_yr:.2e} yr, ratio={mass_ratio:.2f} | "
                           f"T_d={sat.next_T_d:.1f} K, M_in={inner_sat.M_s/1000:.2e} kg, r_in={inner_sat.r_orb/R_J:.2f} R_J | "
                           f"v_ad={sat.next_v_ad_sat:.2e} cm/s, v_t1={sat.next_v_t1:.2e} cm/s | "
-                          f"St_s={sat.next_St_s:.2e}, eta={sat.next_eta:.2e}")
+                          f"St_s={sat.next_St_s:.2e}, eta={sat.next_eta:.2e}, H_g={sat.next_H_g/R_J:.3f} R_J, H_p={sat.next_H_p/R_J:.3f} R_J")
 
                     if t_mig > t_crit:
                         sat.res_partner = inner_sat
@@ -925,6 +964,8 @@ while t_year <= t_max_year:
         sat.history_b_t1.append(sat.next_b_t1)
         sat.history_T_d.append(sat.next_T_d)
         sat.history_P_eff.append(sat.next_P_eff)
+        sat.history_P_2d.append(sat.next_P_2d)
+        sat.history_P_3d.append(sat.next_P_3d)
         sat.history_st_p.append(sat.next_st_p)
         sat.history_u_i.append(sat.next_u_i)
         sat.history_q.append(sat.next_q)
@@ -939,6 +980,7 @@ while t_year <= t_max_year:
         sat.history_ice_frac.append(sat.M_ice / sat.M_s)
         sat.history_M_s.append(sat.M_s / 1000.0)             # ★ 追加: kg 単位で記録
         sat.history_M_dot_s.append(sat.next_M_dot_s)
+        
 
     t_year += dt_year
 
@@ -961,6 +1003,11 @@ print("-" * 40)
 output_text = "=" * 40 + "\n"
 output_text += "計算終了時 (3000万年) の衛星の最終パラメータ\n"
 output_text += "=" * 40 + "\n"
+output_text += (
+    f"衛星に集積されず木星へ到達したダスト質量: "
+    f"{jupiter_dust_mass_g / M_J:.6e} M_J\n"
+)
+output_text += "-" * 40 + "\n"
 
 for sat in satellites:
     # 質量を g から kg に変換
@@ -1084,6 +1131,7 @@ plt.title('ぺブルのストークス数')
 plt.legend()
 plt.tight_layout()
 plt.savefig("St_p_central_flax.png")
+plt.close()
 
 
 # --- 追加：ぺブルと衛星の相対速度 ---
@@ -1128,6 +1176,7 @@ plt.title('ぺブルのストークス数')
 plt.legend()
 plt.tight_layout()
 plt.savefig("St_p_q_centaral_flax.png")
+plt.close()
 
 # --- 追加: 円盤ガス温度とガスの圧力の関係 ---
 plt.figure(figsize=(8, 5))
@@ -1167,7 +1216,7 @@ sec_per_year = 365.25 * 24 * 3600 *1.0e6
 M_dot_g_MJ_yr = [(val * sec_per_year) / M_J for val in history_M_dot_g]
 
 plt.plot(history_disk_mass_t, M_dot_g_MJ_yr, color='tab:purple', linewidth=2)
-plt.ylabel('M_dot_g($M_J$/year)', fontsize=14)
+plt.ylabel('M_dot_g($M_J$/Myr)', fontsize=14)
 plt.xlabel('Time (Myr)', fontsize=14)
 plt.title('gas flux evolution', fontsize=16)
 # ★ 追加: X軸の目盛り（位置とテキスト）を明示的に指定する
@@ -1430,6 +1479,7 @@ plt.legend(fontsize=12)
 plt.grid(True, which="both", linestyle=":", alpha=0.7)
 plt.tight_layout()
 plt.savefig("tau_evolution_ganymede_comparison.png")
+plt.close()
 
 
 
@@ -1445,7 +1495,7 @@ for name in fixed_orbits.keys():
     plt.plot(hist['t'], hist['Td'],     color='black',      linestyle='-',  linewidth=2.2, label='Total ($T_d$)')
     plt.plot(hist['t'], hist['T_visc'], color='tab:red',    linestyle='--', linewidth=1.8, label='Viscous ($T_{visc}$)')
     plt.plot(hist['t'], hist['T_irr'],  color='tab:blue',   linestyle='-.', linewidth=1.8, label='Jupiter Irrad. ($T_{irr}$)')
-    plt.plot(hist['t'], hist['T_sun'],  color='tab:orange', linestyle=':',  linewidth=1.8, label='Solar BG ($T_{sun}$)')
+    plt.plot(hist['t'], hist['T_sun'],  color='tab:orange', linestyle=':',  linewidth=1.8, label='Solar BG ($T_{bg}$)')
     plt.plot(hist['t'], hist['T_snow'], color='tab:cyan',   linestyle=':',  linewidth=1.2, alpha=0.8, label='Snow Line ($T_{snow}$)')
 
     plt.title(f"Heating Components at {name} Orbit ({fixed_orbits[name]/R_J:.2f} $R_J$)", fontsize=14)
@@ -1800,4 +1850,123 @@ plt.grid(True, which='both', linestyle=':', alpha=0.6)
 plt.legend()
 plt.tight_layout()
 plt.savefig(f"io_mass_1.428Myr_{model_tag}.png")
+plt.close()
+
+# ==========================================
+# 追加: エウロパの質量変化 (1.25e6 ～ 1.700e6 yr) の出力・グラフ化
+# ==========================================
+model_tag = "central_flax"  # ★ beta.py に入れるときは "beta" に変更
+
+europa = satellites[1]
+t_arr = np.array(europa.history_t)
+mask = t_arr <= 1.700e6
+
+t_sub     = t_arr[mask]
+M_sub     = np.array(europa.history_M_s)[mask]
+r_sub     = np.array(europa.history_r)[mask]
+stp_sub   = np.array(europa.history_st_p)[mask]
+peff_sub  = np.array(europa.history_P_eff)[mask]
+mdots_sub = np.array(europa.history_M_dot_s)[mask]
+p2d_sub = np.array(europa.history_P_2d)[mask]
+p3d_sub = np.array(europa.history_P_3d)[mask]
+
+# チェックポイント時刻での数値をターミナルに表示
+checkpoints = [1.25e6, 1.30e6, 1.35e6, 1.40e6, 1.45e6, 1.50e6, 1.55e6, 1.60e6, 1.65e6, 1.70e6]
+print(f"\n=== [{model_tag}] Europa の質量変化と集積レジーム (～ 1.700 Myr) ===")
+print(
+    f"{'Time [Myr]':>10} | {'Mass [kg]':>11} | {'r [R_J]':>7} | {'St_p':>9} | "
+    f"{'P_eff':>9} | {'P_2d':>9} | {'P_3d':>9} | {'支配':>4} | {'M_dot_s [g/s]':>13}"
+)
+print("-" * 107)
+
+for tc in checkpoints:
+    idx = np.argmin(np.abs(t_sub - tc))
+    dom = "3D" if p3d_sub[idx] < p2d_sub[idx] else "2D"
+    print(
+        f"{t_sub[idx]/1e6:10.3f} | {M_sub[idx]:11.3e} | {r_sub[idx]:7.2f} | {stp_sub[idx]:9.2e} | "
+        f"{peff_sub[idx]:9.2e} | {p2d_sub[idx]:9.2e} | {p3d_sub[idx]:9.2e} | {dom:>4} | {mdots_sub[idx]:13.2e}"
+    )
+
+print("=" * 107)
+
+# 質量変化のグラフを保存
+plt.figure(figsize=(8, 5))
+plt.plot(t_sub / 1e6, M_sub, color='tab:orange', linewidth=2, label=f'Europa ({model_tag})')
+plt.axvline(1.50, color='gray', linestyle=':', linewidth=1.2, label='Ganymede 出現 (1.50 Myr)')
+plt.xlabel('Time (Myr)')
+plt.ylabel('Europa Mass (kg)')
+plt.title(f'Europa の質量変化 (1.25 ～ 1.700 Myr) [{model_tag}]')
+plt.yscale('log')
+plt.grid(True, which='both', linestyle=':', alpha=0.6)
+plt.legend()
+plt.tight_layout()
+plt.savefig(f"europa_mass_1.700Myr_{model_tag}.png")
+plt.close()
+
+# ==========================================
+# 追加: エウロパの集積効率 (P_eff, P_2d, P_3d) の時間推移グラフ
+# ==========================================
+fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(9, 7), sharex=True, gridspec_kw={'height_ratios': [2, 1]})
+
+t_Myr = t_sub / 1e6
+
+# --- 上段: P_eff, P_2d, P_3d の推移 ---
+ax1.plot(t_Myr, p2d_sub,  label=r'$P_{\mathrm{2D}}$', color='tab:blue',   linestyle='--', linewidth=1.8)
+ax1.plot(t_Myr, p3d_sub,  label=r'$P_{\mathrm{3D}}$', color='tab:red',    linestyle='--', linewidth=1.8)
+ax1.plot(t_Myr, peff_sub, label=r'$P_{\mathrm{eff}}$ (実効)', color='black', linewidth=2.2)
+
+# 支配的な領域を背景色で薄く塗り分け
+ax1.fill_between(t_Myr, 1e-10, 1e2, where=(p3d_sub < p2d_sub), color='tab:red',  alpha=0.07, label='3D 支配領域')
+ax1.fill_between(t_Myr, 1e-10, 1e2, where=(p2d_sub <= p3d_sub), color='tab:blue', alpha=0.07, label='2D 支配領域')
+
+ax1.set_yscale('log')
+ax1.set_ylim(min(peff_sub) * 0.5, max(max(p2d_sub), max(p3d_sub)) * 2.0)
+ax1.set_ylabel('Accretion Efficiency')
+ax1.set_title(f'Europa の集積効率レジーム推移 [{model_tag}]')
+ax1.grid(True, which='both', linestyle=':', alpha=0.6)
+ax1.legend(loc='lower right', fontsize=9)
+
+# --- 下段: P_3D / P_2D の比（1.0 未満なら 3D 支配、1.0 超なら 2D 支配） ---
+ratio_3d_2d = p3d_sub / p2d_sub
+ax2.plot(t_Myr, ratio_3d_2d, color='tab:purple', linewidth=1.8, label=r'$P_{\mathrm{3D}} / P_{\mathrm{2D}}$')
+ax2.axhline(1.0, color='black', linestyle=':', linewidth=1.2, label=r'境界 ($P_{\mathrm{3D}} = P_{\mathrm{2D}}$)')
+ax2.set_yscale('log')
+ax2.set_xlabel('Time (Myr)')
+ax2.set_ylabel(r'$P_{\mathrm{3D}} / P_{\mathrm{2D}}$')
+ax2.grid(True, which='both', linestyle=':', alpha=0.6)
+ax2.legend(loc='upper left', fontsize=9)
+
+# 右軸にエウロパの軌道半径を重ねて、どの軌道で切り替わったか確認
+ax2_r = ax2.twinx()
+ax2_r.plot(t_Myr, r_sub, color='tab:green', linestyle='-.', alpha=0.7, linewidth=1.5, label=r'$r_{\mathrm{orb}}$ [$R_J$]')
+ax2_r.set_ylabel('Orbital Radius [$R_J$]', color='tab:green')
+ax2_r.tick_params(axis='y', labelcolor='tab:green')
+ax2_r.legend(loc='upper right', fontsize=9)
+
+plt.tight_layout()
+plt.savefig(f"europa_peff_regime_{model_tag}.png", dpi=150)
+plt.close()
+print(f"グラフを europa_peff_regime_{model_tag}.png に保存しました。")
+
+# ==========================================
+# 追加: L_accとL_contの時間推移グラフ
+# ==========================================
+t_myr = np.array(history_disk_mass_t) / 1.0e6
+L_cont_arr = np.array(history_L_cont) 
+L_acc_arr  = np.array(history_L_acc) 
+
+fig, ax = plt.subplots(figsize=(8, 5))
+ax.plot(t_myr, L_cont_arr, label=r'$L_{\mathrm{cont}}$', color='tab:blue',   linewidth=2.0)
+ax.plot(t_myr, L_acc_arr,  label=r'$L_{\mathrm{acc}}$',  color='tab:orange', linewidth=2.0)
+ax.axvline(t_gap / 1.0e6, color='gray', linestyle='--', linewidth=1.0,
+           label=fr'$t_{{\mathrm{{gap}}}} = {t_gap/1.0e6:.1f}\ \mathrm{{Myr}}$')
+
+ax.set_yscale('log')
+ax.set_xlabel('Time [Myr]', fontsize=12)
+ax.set_ylabel(r'Luminosity [$L_\odot$]', fontsize=12)
+ax.grid(True, which='both', linestyle=':', alpha=0.6)
+ax.legend(fontsize=12)
+
+plt.tight_layout()
+plt.savefig('compare_L_cont_acc.png', dpi=150)
 plt.close()

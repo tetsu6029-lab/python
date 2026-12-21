@@ -473,6 +473,7 @@ history_disk_mass_t = []
 history_disk_mass = []
 history_M_cp = []
 history_M_dot_g = []
+jupiter_dust_mass_g =  0.0  # 木星に到達したダスト質量の初期化
 
 # 4つの衛星（シード）を定義（Shibaike et al. 2019 に基づく時間差）
 satellites = [
@@ -651,6 +652,8 @@ while t_year <= t_max_year:
         sat.next_St_s = St_s
         sat.next_eta = eta
         sat.next_M_dot_s = M_dot_s
+        sat.next_H_g = H_g
+        sat.next_H_p = H_p
         # --- 追加: 氷質量の獲得 ---
         dM_s = sat.next_M_s - sat.M_s  # このステップで獲得した質量
         
@@ -658,7 +661,19 @@ while t_year <= t_max_year:
         if T_d < T_snow_local:
             sat.next_M_ice = sat.M_ice + dM_s * 0.5
         else:
-            sat.next_M_ice = sat.M_ice  # 氷は増えない  
+            sat.next_M_ice = sat.M_ice  # 氷は増えない 
+
+    # ★ 修正: 全衛星の捕獲が終わった後、1ステップにつき1回だけ木星への落下量を積算する
+    # キャビティ内縁 (5.89 R_J = fixed_orbits["Io"]) の温度で氷の昇華を判定
+    Td_cav = fixed_histories["Io"]['Td'][-1]
+    T_snow_cav = fixed_histories["Io"]['T_snow'][-1]
+    jupiter_solid_fraction = 0.5 if Td_cav >= T_snow_cav else 1.0
+
+    if current_M_dot_p < -1.0e-10:
+        raise ValueError(f"木星へ向かうダストフラックスが負になりました (t={t_year:.3e} yr)")
+    current_M_dot_p = max(0.0, current_M_dot_p)
+
+    jupiter_dust_mass_g += current_M_dot_p * jupiter_solid_fraction * dt_year * 365.25 * 24.0 * 3600.0 
 
     # --- ② 軌道共鳴チェック（内側の衛星から外側へ順番に判定） ---
     active_sats.sort(key=lambda s: s.r_orb)
@@ -688,7 +703,8 @@ while t_year <= t_max_year:
                           f"t_mig={t_mig_chk/sec_yr:.2e}, t_crit={t_crit_chk/sec_yr:.2e} | "
                           f"T_d={sat.next_T_d:.1f} K, M_in={inner_sat.M_s/1000:.2e} kg, r_in ={inner_sat.r_orb/R_J:.2f} R_J | "
                           f"v_ad={sat.next_v_ad_sat:.2e} cm/s, v_t1={sat.next_v_t1:.2e} cm/s | "
-                          f"St_s={sat.next_St_s:.2e}, eta={sat.next_eta:.2e}")
+                          f"St_s={sat.next_St_s:.2e}, eta={sat.next_eta:.2e}", 
+                          f"H_g={sat.next_H_g/R_J:.3f} R_J, H_p={sat.next_H_p/R_J:.3f} R_J")
                     sat.res_logged = True
 
                 sat.next_r_orb = resonance_pos         
@@ -732,6 +748,11 @@ colors = ['tab:orange', 'tab:cyan', 'tab:blue', 'tab:gray', 'tab:magenta']
 output_text = "=" * 40 + "\n"
 output_text += "計算終了時 (3000万年) の衛星の最終パラメータ\n"
 output_text += "=" * 40 + "\n"
+output_text += (
+    f"衛星に集積されず木星へ到達したダスト質量: "
+    f"{jupiter_dust_mass_g / M_J:.6e} M_J\n"
+)
+output_text += "-" * 40 + "\n"
 
 for sat in satellites:
     # 質量を g から kg に変換
@@ -1177,4 +1198,54 @@ plt.grid(True, which='both', linestyle=':', alpha=0.6)
 plt.legend()
 plt.tight_layout()
 plt.savefig(f"io_mass_1.428Myr_{model_tag}.png")
+plt.close()
+
+# ==========================================
+# 追加: エウロパの質量変化 (1.25e6 ～ 1.700e6 yr) の出力・グラフ化
+# ==========================================
+model_tag = "beta.py"  # ★ beta.py に入れるときは "beta" に変更
+
+europa = satellites[1]
+t_arr = np.array(europa.history_t)
+mask = t_arr <= 1.700e6
+
+t_sub     = t_arr[mask]
+M_sub     = np.array(europa.history_M_s)[mask]
+r_sub     = np.array(europa.history_r)[mask]
+stp_sub   = np.array(europa.history_st_p)[mask]
+peff_sub  = np.array(europa.history_P_eff)[mask]
+mdots_sub = np.array(europa.history_M_dot_s)[mask]
+
+
+# チェックポイント時刻での数値をターミナルに表示
+checkpoints = [1.25e6, 1.30e6, 1.35e6, 1.40e6, 1.45e6, 1.50e6, 1.55e6, 1.60e6, 1.65e6, 1.70e6]
+print(f"\n=== [{model_tag}] Europa の質量変化と集積レジーム (～ 1.700 Myr) ===")
+print(
+    f"{'Time [Myr]':>10} | {'Mass [kg]':>11} | {'r [R_J]':>7} | {'St_p':>9} | "
+    f"{'P_eff':>9} | {'支配':>4} | {'M_dot_s [g/s]':>13}"
+)
+print("-" * 107)
+
+for tc in checkpoints:
+    idx = np.argmin(np.abs(t_sub - tc))
+    
+    print(
+        f"{t_sub[idx]/1e6:10.3f} | {M_sub[idx]:11.3e} | {r_sub[idx]:7.2f} | {stp_sub[idx]:9.2e} | "
+        f"{peff_sub[idx]:9.2e}  | {mdots_sub[idx]:13.2e}"
+    )
+
+print("=" * 107)
+
+# 質量変化のグラフを保存
+plt.figure(figsize=(8, 5))
+plt.plot(t_sub / 1e6, M_sub, color='tab:orange', linewidth=2, label=f'Europa ({model_tag})')
+plt.axvline(1.50, color='gray', linestyle=':', linewidth=1.2, label='Ganymede 出現 (1.50 Myr)')
+plt.xlabel('Time (Myr)')
+plt.ylabel('Europa Mass (kg)')
+plt.title(f'Europa の質量変化 (1.25 ～ 1.700 Myr) [{model_tag}]')
+plt.yscale('log')
+plt.grid(True, which='both', linestyle=':', alpha=0.6)
+plt.legend()
+plt.tight_layout()
+plt.savefig(f"europa_mass_1.700Myr_{model_tag}.png")
 plt.close()
