@@ -39,8 +39,8 @@ M_sun   = 1.989e33  # 太陽質量 [g]
 
 # 時間t[yr]における中心惑星質量 M_cp [M_J] を計算する関数
 def calculate_M_cp(t, t_gap):
-    M_cp_gap = 0.4                  # t_gap における初期質量 [M_J]
-    M_dot_g_gap = 0.2e-6            # ギャップ形成時のガス降着率 [M_J / yr]
+    M_cp_gap = 0.49                  # t_gap における初期質量 [M_J]
+    M_dot_g_gap = 0.17e-6            # ギャップ形成時のガス降着率 [M_J / yr]
     t_dep = 3.0e6                   # ガス枯渇のタイムスケール [yr]
 
     if t <= t_gap:
@@ -55,7 +55,7 @@ def calculate_mu_s(M_s, M_cp):
 
 # ガスのフラックス (M_dot_g) を計算する関数
 def calculate_mdot_g(t, t_gap):
-    M_dot_g_gap = 0.2e-6
+    M_dot_g_gap = 0.17e-6
     t_dep = 3.0e6
     if t > t_gap:
         M_dot_g = M_dot_g_gap * math.exp(-(t - t_gap) / t_dep)
