@@ -83,12 +83,12 @@ def calculate_L_cp(t, t_gap, return_components=False):
     mdot_g_cgs = calculate_mdot_g(t, t_gap) * M_J / sec_yr
     M_cp_cgs = calculate_M_cp(t, t_gap) * M_J
     L_acc = G * M_cp_cgs * mdot_g_cgs * (1.0 / R_J - 1.0 / (2.0 * r_cav))
-    L_tot = L_cont + L_acc
+    L_tot = L_acc
 
     if return_components:
         return L_tot, L_cont, L_acc
     return L_tot
-    
+   
     
 
 # 円盤ガスの中面温度（T_d）、面密度を計算する関数
